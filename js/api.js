@@ -1,0 +1,211 @@
+/* Comunicação com o back-end: Supabase (v6.6, quando houver SUPABASE_URL) ou Apps Script (API_URL).
+   Sem nenhum dos dois, usa o modo demonstração. */
+(function () {
+  const cfg = window.P3_CONFIG;
+  const PEDIU_DEMO = new URLSearchParams(location.search).has('demo');
+  const SUPA = !!cfg.SUPABASE_URL && !PEDIU_DEMO;
+  const DEMO = !SUPA && (!cfg.API_URL || PEDIU_DEMO);
+  const sb = SUPA ? window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_CHAVE, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
+  }) : null;
+  const CHAVE = 'p3_sessao';
+  const CHAVE_TEMPOS = 'p3_tempos';
+  const CHAVE_FALHAS = 'p3_falhas';
+  const MAX_FALHAS = 200;
+  const AVISAR_APOS = 12000;                    // só avisa "tentando de novo" se a espera já incomoda
+  const PAUSAS = [300, 800, 1500, 2500];        // pausa antes de cada repetição
+
+  /** Quanto esperar em cada tentativa (ms). */
+  function limitesDe(acao) {
+    if (/enviar$/.test(acao)) return [120000, 120000];
+    if (/^(backup\.agora|demandas\.arquivarLote)$/.test(acao)) return [60000, 60000];
+    if (acao === 'arquivo.baixar') return [40000, 40000, 60000];      // até 5 MB em base64
+    if (acao === 'bootstrap') return [12000, 12000, 15000, 20000];
+    return [8000, 8000, 10000, 15000, 20000];
+  }
+
+  /** Uma tentativa. O limite vale até o fim do corpo da resposta, não só até os cabeçalhos. */
+  async function tentar(corpo, limite) {
+    const ctrl = window.AbortController ? new AbortController() : null;
+    const relogio = ctrl ? setTimeout(() => ctrl.abort(), limite) : null;
+    let resp = null;
+    try {
+      resp = await fetch(cfg.API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: corpo,
+        redirect: 'follow',
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      const txt = await resp.text();
+      try { return { json: JSON.parse(txt), status: resp.status }; } catch (e) { return { tipo: 'resposta', status: resp.status }; }
+    } catch (e) {
+      const tempo = !!(ctrl && ctrl.signal.aborted);
+      return { tipo: resp ? 'corpo' : (tempo ? 'tempo' : 'rede'), status: resp ? resp.status : 0 };
+    } finally { clearTimeout(relogio); }
+  }
+
+  function erroDe(r, acao) {
+    if (r.tipo === 'resposta') return Object.assign(new Error('O Google devolveu uma resposta inválida (' + acao + '). Tente de novo em instantes.'), { code: 'RESPOSTA' });
+    if (r.tipo === 'rede') return Object.assign(new Error('Sem conexão com o servidor. Verifique sua internet.'), { code: 'REDE' });
+    return Object.assign(new Error('O servidor do Google não respondeu (' + acao + '), mesmo depois de várias tentativas. Se estava salvando, atualize e confira antes de repetir.'), { code: 'TEMPO' });
+  }
+
+  /** Registro das tentativas perdidas, só neste navegador: hora, ação, tentativa, tipo, duração e status. [v6.5.7] */
+  function anotarFalhas(novas) {
+    if (!novas.length) return;
+    try {
+      const l = JSON.parse(localStorage.getItem(CHAVE_FALHAS) || '[]').concat(novas);
+      localStorage.setItem(CHAVE_FALHAS, JSON.stringify(l.slice(-MAX_FALHAS)));
+    } catch (e) { /* registro nunca atrapalha */ }
+  }
+
+  /** Guarda no navegador o tempo de cada ação (o que o usuário sente) e o tempo do servidor. [v6.5.3] */
+  function medir(acao, total, servidor) {
+    if (!acao || acao === 'desempenho.dados') return;
+    try {
+      const m = JSON.parse(localStorage.getItem(CHAVE_TEMPOS) || '{}');
+      const x = m[acao] || [0, 0, 0, 0];
+      x[0]++; x[1] += total; x[2] = Math.max(x[2], total); x[3] += servidor || 0;
+      m[acao] = x;
+      localStorage.setItem(CHAVE_TEMPOS, JSON.stringify(m));
+    } catch (e) { /* medição nunca atrapalha */ }
+  }
+
+  function novoRid() {
+    try { if (crypto.randomUUID) return crypto.randomUUID(); } catch (e) {}
+    return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+  }
+
+  /* ---------- Supabase (v6.6) ----------
+     Cada ação vira uma função do banco: 'demanda.salvar' → rpc('demanda_salvar', { dados }).
+     O erro vem com o código no hint (SESSAO, VALIDACAO…). Leituras: 10 s e uma repetição.
+     Gravações não são repetidas sozinhas (a proteção contra gravar duas vezes vem na etapa 4). */
+  const SO_LEITURA = /^(bootstrap|config\.publica|arquivo\.baixar|usuario\.historico|[a-z]+\.(listar|dados))$/;
+
+  async function rpcUmaVez(nome, data, limite) {
+    const ctrl = new AbortController();
+    const relogio = setTimeout(() => ctrl.abort(), limite);
+    try {
+      const r = await sb.rpc(nome, { dados: data }).abortSignal(ctrl.signal);
+      if (r.error && !r.status) return { perdida: ctrl.signal.aborted ? 'tempo' : 'rede' };
+      return r;
+    } catch (e) {
+      return { perdida: ctrl.signal.aborted ? 'tempo' : 'rede' };
+    } finally { clearTimeout(relogio); }
+  }
+
+  async function callSupabase(api, action, data, t0) {
+    if (action === 'login' && data.credential) {
+      const { error } = await sb.auth.signInWithIdToken({ provider: 'google', token: data.credential, nonce: data.nonce });
+      if (error) throw Object.assign(new Error('Não foi possível validar o login do Google. Tente novamente.'), { code: 'LOGIN' });
+    }
+    const nome = action.replace(/\./g, '_');
+    const limites = SO_LEITURA.test(action) ? [10000, 15000] : [20000];
+    const perdas = [];
+    let r = null;
+    try {
+      for (let i = 0; i < limites.length; i++) {
+        const t1 = performance.now();
+        r = await rpcUmaVez(nome, data, limites[i]);
+        if (!r.perdida) break;
+        perdas.push({ h: new Date().toISOString(), a: action, n: i + 1, t: r.perdida, ms: Math.round(performance.now() - t1), s: 0 });
+        if (i + 1 < limites.length) await new Promise(ok => setTimeout(ok, PAUSAS[0]));
+      }
+    } finally {
+      if (action === 'logout') await sb.auth.signOut().catch(() => {});
+    }
+    anotarFalhas(perdas);
+    if (r.perdida) {
+      medir(action + ' (falhou)', Math.round(performance.now() - t0), 0);
+      throw erroDe({ tipo: r.perdida }, action);
+    }
+    medir(perdas.length ? action + ' (2ª tentativa)' : action, Math.round(performance.now() - t0), 0);
+    if (r.error) {
+      // Só os erros do sistema trazem um código no hint (SESSAO, VALIDACAO…); o Supabase usa o hint para dicas em inglês.
+      const codigo = /^[A-Z_]+$/.test(r.error.hint || '') ? r.error.hint : 'ERRO';
+      const msg = r.error.code === 'PGRST202' ? 'Esta função ainda não está disponível no ambiente de teste.'
+        : (r.error.message || 'Erro inesperado.');
+      const err = Object.assign(new Error(msg), { code: codigo });
+      if (err.code === 'SESSAO') {
+        api.setToken(null);
+        window.dispatchEvent(new CustomEvent('p3:sessao-expirada', { detail: err.message }));
+      }
+      throw err;
+    }
+    const resp = r.data;
+    if (action === 'login' && resp && resp.autorizado) resp.token = 'sb:' + resp.usuario.email;   // a cópia local fica ligada ao usuário
+    return resp;
+  }
+
+  function lerToken() {
+    try { return localStorage.getItem(CHAVE); } catch (e) { return null; }
+  }
+
+  const API = {
+    demo: DEMO,
+    supabase: SUPA,
+    token: DEMO ? null : lerToken(),
+
+    setToken(t) {
+      this.token = t;
+      if (DEMO) return;
+      try { t ? localStorage.setItem(CHAVE, t) : localStorage.removeItem(CHAVE); } catch (e) {}
+    },
+
+    temposNavegador() {
+      try { return JSON.parse(localStorage.getItem(CHAVE_TEMPOS) || '{}'); } catch (e) { return {}; }
+    },
+    zerarTempos() { try { localStorage.removeItem(CHAVE_TEMPOS); localStorage.removeItem(CHAVE_FALHAS); } catch (e) {} },
+    falhasNavegador() { try { return JSON.parse(localStorage.getItem(CHAVE_FALHAS) || '[]'); } catch (e) { return []; } },
+
+    async call(action, data) {
+      const t0 = performance.now();
+      if (DEMO) {
+        const r = await window.P3_MOCK.call(action, data || {}, this.token);
+        medir(action, Math.round(performance.now() - t0), 0);
+        return r;
+      }
+      if (SUPA) return callSupabase(this, action, data || {}, t0);
+
+      // Nenhuma chamada espera para sempre. O Google às vezes perde o pedido ou a resposta: quase sempre a
+      // resposta chega em 1 a 3 s, então a espera é curta e o pedido é repetido com o mesmo identificador
+      // (rid): o servidor reconhece e não grava duas vezes. [v6.5.5; esperas curtas na v6.5.7]
+      const limites = limitesDe(action);
+      const rid = novoRid();
+      const corpo = JSON.stringify({ action: action, token: this.token, data: data || {}, rid: rid });
+      const perdas = [];
+      let json = null, erro = null, tentativa = 0;
+      while (tentativa < limites.length && !json) {
+        if (tentativa && performance.now() - t0 > AVISAR_APOS) window.dispatchEvent(new CustomEvent('p3:repetindo', { detail: action }));
+        const t1 = performance.now();
+        const r = await tentar(corpo, limites[tentativa]);
+        tentativa++;
+        if (r.json && r.json.code !== 'ANDAMENTO') { json = r.json; break; }
+        erro = r.json ? Object.assign(new Error(r.json.erro), { code: 'ANDAMENTO' }) : erroDe(r, action);
+        perdas.push({ h: new Date().toISOString(), a: action, n: tentativa, t: r.json ? 'andamento' : r.tipo, ms: Math.round(performance.now() - t1), s: r.status || 0 });
+        if (tentativa >= 2 && navigator.onLine === false) break;
+        if (tentativa < limites.length) await new Promise(ok => setTimeout(ok, r.json ? 2500 : PAUSAS[tentativa - 1]));
+      }
+      if (json && json.rep && perdas.length) perdas[0].x = 1;   // o Google já tinha executado; só a resposta se perdeu
+      anotarFalhas(perdas);
+      if (!json) {
+        medir(action + ' (falhou)', Math.round(performance.now() - t0), 0);
+        throw erro;
+      }
+
+      medir(tentativa > 1 ? action + ' (' + tentativa + 'ª tentativa)' : action, Math.round(performance.now() - t0), json.ms);
+      if (!json.ok) {
+        const err = Object.assign(new Error(json.erro || 'Erro inesperado.'), { code: json.code });
+        if (json.code === 'SESSAO') {
+          this.setToken(null);
+          window.dispatchEvent(new CustomEvent('p3:sessao-expirada', { detail: json.erro }));
+        }
+        throw err;
+      }
+      return json.data;
+    }
+  };
+
+  window.P3_API = API;
+})();
