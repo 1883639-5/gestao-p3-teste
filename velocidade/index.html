@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Teste de velocidade · Sistema P/3</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --sup: #fff; --sup2: #f1f1ee; --borda: #e4e4df;
+    --texto: #18181b; --texto2: #52525b; --destaque: #d98a00; --tinta: #1a1100;
+    --bom: #047857; --ruim: #b91c1c; --ambar: #b45309;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111113; --sup: #1a1a1d; --sup2: #232327; --borda: #2e2e33;
+      --texto: #ededef; --texto2: #a1a1aa; --bom: #34d399; --ruim: #f87171; --ambar: #fbbf24;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--texto);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .faixa { background: var(--destaque); color: var(--tinta); text-align: center;
+    font-weight: 700; font-size: 13px; padding: 6px 12px; letter-spacing: .02em; }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 22px; margin: 4px 0 4px; }
+  .sub { color: var(--texto2); margin: 0 0 20px; }
+  .cartao { background: var(--sup); border: 1px solid var(--borda); border-radius: 12px;
+    padding: 16px; margin-bottom: 16px; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  select, button { font: inherit; border-radius: 8px; }
+  select { width: 100%; padding: 10px; background: var(--sup2); color: var(--texto);
+    border: 1px solid var(--borda); }
+  button { padding: 12px 18px; border: 0; cursor: pointer; font-weight: 700; }
+  .primario { background: var(--destaque); color: var(--tinta); width: 100%; margin-top: 14px; }
+  .primario:disabled { opacity: .55; cursor: wait; }
+  .secundario { background: var(--sup2); color: var(--texto); border: 1px solid var(--borda); }
+  #progresso { margin-top: 12px; color: var(--texto2); min-height: 1.5em; }
+  .barra { height: 6px; background: var(--sup2); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+  .barra > div { height: 100%; width: 0; background: var(--destaque); transition: width .2s; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 8px 6px; text-align: right; border-bottom: 1px solid var(--borda); }
+  th:first-child, td:first-child { text-align: left; }
+  th { font-size: 12px; color: var(--texto2); font-weight: 600; }
+  .tabela { overflow-x: auto; }
+  .bom { color: var(--bom); font-weight: 700; }
+  .ruim { color: var(--ruim); font-weight: 700; }
+  .meta { color: var(--texto2); font-size: 13px; margin-top: 10px; }
+  .veredito { font-size: 16px; font-weight: 600; margin: 12px 0 0; }
+  .acoes { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+  .ajuda { color: var(--texto2); font-size: 14px; }
+  .ajuda li { margin-bottom: 4px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="faixa">AMBIENTE DE TESTE · página descartável, sem dados do sistema</div>
+<main>
+  <h1>Teste de velocidade</h1>
+  <p class="sub">Compara o servidor atual (Google Apps Script) com o Supabase, na mesma rede e na mesma hora.</p>
+
+  <div class="cartao">
+    <label for="local">Onde você está?</label>
+    <select id="local">
+      <option value="">Escolha…</option>
+      <option>Quartel (rede do batalhão)</option>
+      <option>Celular 5G</option>
+      <option>Celular 4G</option>
+      <option>Casa (Wi-Fi)</option>
+      <option>Outro lugar</option>
+    </select>
+    <button id="iniciar" class="primario">Iniciar teste (cerca de 2 minutos)</button>
+    <div id="progresso"></div>
+    <div class="barra"><div id="barra"></div></div>
+  </div>
+
+  <div class="cartao" id="resultado" hidden>
+    <div class="tabela">
+      <table>
+        <thead>
+          <tr><th></th><th>Supabase<br>(novo)</th><th>Apps Script<br>(atual)</th></tr>
+        </thead>
+        <tbody id="linhas"></tbody>
+      </table>
+    </div>
+    <p class="veredito" id="veredito"></p>
+    <p class="meta" id="meta"></p>
+    <div class="acoes">
+      <button class="secundario" id="copiar">Copiar resultado</button>
+      <button class="secundario" id="denovo">Testar de novo</button>
+    </div>
+  </div>
+
+  <div class="cartao ajuda">
+    <strong>Como usar</strong>
+    <ol>
+      <li>Escolha onde você está e toque em <b>Iniciar teste</b>.</li>
+      <li>Não feche a página nem troque de aplicativo até terminar.</li>
+      <li>No fim, tire uma foto da tela ou toque em <b>Copiar resultado</b> e mande para o Claude.</li>
+    </ol>
+    <p><b>Típico</b> é o tempo da chamada do meio (metade foi mais rápida). <b>9 em 10 até</b>: 90% das chamadas responderam dentro desse tempo. <b>Perdidas</b>: sem resposta em 15 segundos.</p>
+  </div>
+</main>
+
+<script>
+'use strict';
+const SUPABASE_URL = 'https://iijsyqopcvggjdfmbtpi.supabase.co';
+const SUPABASE_CHAVE = 'sb_publishable_w0ITwE06eeBc5dopODYJxg_dlUJGB2F';
+const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwyzMDeeRK0x1AeMaCOLTIt5Qqt4Ul9vhGe7jRl4sS_OkS5F1r9amATzZTwYPfhLohIIA/exec';
+
+const RODADAS = 15;        // chamadas em sequência para cada servidor
+const SIMULTANEAS = 6;     // chamadas ao mesmo tempo, no fim
+const LIMITE_MS = 15000;   // sem resposta em 15 s = perdida
+
+const servidores = {
+  supabase: {
+    nome: 'Supabase (novo)',
+    async chamar(sinal) {
+      const r = await fetch(SUPABASE_URL + '/rest/v1/rpc/ping', {
+        method: 'POST', signal: sinal, cache: 'no-store',
+        headers: { apikey: SUPABASE_CHAVE, 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      if (typeof j !== 'string') throw new Error('resposta inválida');
+    }
+  },
+  apps: {
+    nome: 'Apps Script (atual)',
+    async chamar(sinal) {
+      const r = await fetch(APPS_SCRIPT_URL + '?t=' + Date.now() + Math.random(), {
+        signal: sinal, cache: 'no-store', redirect: 'follow'
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      if (!j || j.ok !== true) throw new Error('resposta inválida');
+    }
+  }
+};
+
+async function medir(chave) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), LIMITE_MS);
+  const ini = performance.now();
+  try {
+    await servidores[chave].chamar(ctl.signal);
+    return { ok: true, ms: performance.now() - ini };
+  } catch (e) {
+    return { ok: false, ms: performance.now() - ini, erro: ctl.signal.aborted ? 'sem resposta' : String(e.message || e) };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+const $ = id => document.getElementById(id);
+const fmt = ms => ms == null ? '—' : ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1).replace('.', ',') + ' s';
+function percentil(v, p) {
+  if (!v.length) return null;
+  const s = [...v].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.ceil(p * s.length) - 1)];
+}
+
+let ultimoTexto = '';
+
+async function rodar() {
+  const local = $('local').value;
+  if (!local) { $('local').focus(); $('progresso').textContent = 'Escolha onde você está antes de começar.'; return; }
+  if (SUPABASE_CHAVE.startsWith('__')) { $('progresso').textContent = 'Página ainda sem a chave do Supabase.'; return; }
+  $('iniciar').disabled = true;
+  $('resultado').hidden = true;
+  const res = { supabase: [], apps: [] };
+  const total = RODADAS * 2 + 2;
+  let feitos = 0;
+  const avancar = txt => { feitos++; $('barra').style.width = (100 * feitos / total) + '%'; $('progresso').textContent = txt; };
+
+  for (let i = 1; i <= RODADAS; i++) {
+    // alterna quem vai primeiro, para nenhum levar vantagem
+    const ordem = i % 2 ? ['supabase', 'apps'] : ['apps', 'supabase'];
+    for (const k of ordem) {
+      res[k].push(await medir(k));
+      avancar(`Rodada ${i} de ${RODADAS}…`);
+    }
+  }
+  for (const k of ['supabase', 'apps']) {
+    $('progresso').textContent = `${SIMULTANEAS} chamadas ao mesmo tempo: ${servidores[k].nome}…`;
+    const lote = await Promise.all(Array.from({ length: SIMULTANEAS }, () => medir(k)));
+    res[k].push(...lote.map(r => ({ ...r, simultanea: true })));
+    avancar('');
+  }
+  mostrar(res, local);
+  $('progresso').textContent = 'Pronto.';
+  $('iniciar').disabled = false;
+}
+
+function mostrar(res, local) {
+  const linhas = [];
+  const resumo = {};
+  for (const k of ['supabase', 'apps']) {
+    const v = res[k];
+    const ok = v.filter(r => r.ok);
+    const tempos = ok.slice(1).map(r => r.ms); // sem a 1ª (abre a conexão)
+    resumo[k] = {
+      nome: servidores[k].nome,
+      respondeu: ok.length, total: v.length, perdidas: v.length - ok.length,
+      primeira: v[0].ok ? v[0].ms : null,
+      tipico: percentil(tempos, 0.5), p90: percentil(tempos, 0.9),
+      max: tempos.length ? Math.max(...tempos) : null,
+      erros: [...new Set(v.filter(r => !r.ok).map(r => r.erro))]
+    };
+  }
+  const s = resumo.supabase, a = resumo.apps;
+  const classe = (x, y) => x == null || y == null ? '' : x < y ? 'bom' : x > y ? 'ruim' : '';
+  const linha = (rotulo, f, comparar) => linhas.push(`<tr><td>${rotulo}</td>` +
+    [[s, a], [a, s]].map(([r, o]) => `<td class="${comparar ? comparar(r, o) : ''}">${f(r)}</td>`).join('') + '</tr>');
+  linha('Respondeu', r => `${r.respondeu}/${r.total}`);
+  linha('Perdidas', r => r.perdidas, r => r.perdidas ? 'ruim' : '');
+  linha('1ª chamada', r => fmt(r.primeira));
+  linha('<b>Típico</b>', r => fmt(r.tipico), (r, o) => classe(r.tipico, o.tipico));
+  linha('9 em 10 até', r => fmt(r.p90), (r, o) => classe(r.p90, o.p90));
+  linha('Mais lenta', r => fmt(r.max));
+  $('linhas').innerHTML = linhas.join('');
+
+  let ver;
+  if (!s.respondeu) ver = 'O Supabase não respondeu nesta rede. Mande a foto: pode ser bloqueio da rede.';
+  else if (s.tipico != null && a.tipico != null) {
+    const vezes = a.tipico / s.tipico;
+    ver = vezes >= 1.5 ? `Nesta rede o Supabase foi ${vezes.toFixed(1).replace('.', ',')} vezes mais rápido que o servidor atual.`
+      : vezes > 0.67 ? 'Nesta rede os dois tiveram tempos parecidos.'
+      : 'Nesta rede o servidor atual foi mais rápido que o Supabase.';
+  } else ver = 'O servidor atual não respondeu; só o Supabase foi medido.';
+  $('veredito').textContent = ver;
+
+  const con = navigator.connection && navigator.connection.effectiveType ? ' · conexão ' + navigator.connection.effectiveType : '';
+  const quando = new Date().toLocaleString('pt-BR');
+  const erros = [s, a].filter(r => r.erros.length).map(r => `${r.nome}: ${r.erros.join(', ')}`).join(' · ');
+  $('meta').textContent = `${local} · ${quando}${con}` + (erros ? ' · Falhas: ' + erros : '');
+
+  ultimoTexto = [
+    `Teste de velocidade P/3 · ${local} · ${quando}${con}`,
+    ...[s, a].map(r => `${r.nome}: respondeu ${r.respondeu}/${r.total}, perdidas ${r.perdidas}, 1ª ${fmt(r.primeira)}, típico ${fmt(r.tipico)}, 90% até ${fmt(r.p90)}, mais lenta ${fmt(r.max)}` + (r.erros.length ? ` (falhas: ${r.erros.join(', ')})` : '')),
+    ver
+  ].join('\n');
+  $('resultado').hidden = false;
+  $('resultado').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+$('iniciar').addEventListener('click', rodar);
+$('denovo').addEventListener('click', rodar);
+$('copiar').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(ultimoTexto); $('copiar').textContent = 'Copiado'; }
+  catch { $('copiar').textContent = 'Não deu para copiar: tire uma foto'; }
+  setTimeout(() => { $('copiar').textContent = 'Copiar resultado'; }, 2500);
+});
+</script>
+</body>
+</html>
