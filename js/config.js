@@ -5,5 +5,5 @@ window.P3_CONFIG = {
   SUPABASE_CHAVE: 'sb_publishable_w0ITwE06eeBc5dopODYJxg_dlUJGB2F',
   GOOGLE_CLIENT_ID: '258709200428-lljvmdivd3ekbelpogcil0ksfrm35cjc.apps.googleusercontent.com',
   AMBIENTE: 'teste',
-  VERSAO: '6.6-teste'
+  VERSAO: '6.6 (teste, etapa 7a)'
 };
