@@ -6,5 +6,5 @@ window.P3_CONFIG = {
   PONTE_URL: 'https://script.google.com/macros/s/AKfycbxKZH3BGGOFymQmPLBqBwelcOJR0MJvZLGREpQ9-LIWsU95E2vCOtbwFDSxqynAHCOaGA/exec',
   GOOGLE_CLIENT_ID: '258709200428-lljvmdivd3ekbelpogcil0ksfrm35cjc.apps.googleusercontent.com',
   AMBIENTE: 'teste',
-  VERSAO: '6.6 (teste, etapa 7b)'
+  VERSAO: '6.6 (teste, etapa 8)'
 };
